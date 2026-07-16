@@ -1,0 +1,1904 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="Grok Build 终端 UI 渲染架构：Shell 产出对话事实、Pager 用 Elm 持有 UI、Markdown 冻结前缀 + 增量 wrap、ratatui-inline 双缓冲 diff，以及「没有一句废话」的四层反 fluff 栈。" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Grok Build · 渲染架构可视化" />
+  <meta property="og:description" content="Shell → Pager(Elm) → Markdown → ratatui-inline：为什么 Grok Build 的终端渲染好看、安静、快。" />
+  <title>Grok Build · 渲染架构可视化</title>
+  <script>try{var t=localStorage.getItem("grok-docs-theme");if(!t)t=(window.matchMedia&&matchMedia("(prefers-color-scheme: light)").matches)?"light":"dark";document.documentElement.setAttribute("data-theme",t);}catch(e){document.documentElement.setAttribute("data-theme","dark");}</script>
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --bg-elevated: #12151c;
+      --bg-card: #161a23;
+      --bg-card-hover: #1c2130;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --text: #e8eaef;
+      --text-muted: #8b93a7;
+      --text-dim: #5c657a;
+      --accent: #7c9cff;
+      --accent-soft: rgba(124, 156, 255, 0.14);
+      --accent-2: #5eead4;
+      --accent-2-soft: rgba(94, 234, 212, 0.12);
+      --accent-3: #f0abfc;
+      --accent-3-soft: rgba(240, 171, 252, 0.12);
+      --accent-4: #fbbf24;
+      --accent-4-soft: rgba(251, 191, 36, 0.12);
+      --accent-5: #fb7185;
+      --accent-5-soft: rgba(251, 113, 133, 0.12);
+      --accent-6: #a3e635;
+      --accent-6-soft: rgba(163, 230, 53, 0.12);
+      --radius: 14px;
+      --radius-sm: 10px;
+      --shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+      --font: "SF Pro Text", "Inter", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+      --mono: "SF Mono", "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+      --nav-w: 260px;
+    }
+
+    /* ===== 主题切换按钮 ===== */
+    .theme-toggle {
+      display: flex; align-items: center; gap: 8px; width: 100%; box-sizing: border-box;
+      margin: 0 0 18px; padding: 8px 12px; cursor: pointer; text-align: left;
+      background: rgba(255,255,255,0.04); border: 1px solid var(--border); border-radius: 8px;
+      color: var(--text-muted); font-family: var(--font); font-size: 13px;
+      transition: color .15s, border-color .15s, background .15s;
+    }
+    .theme-toggle:hover { color: var(--text); border-color: var(--border-strong); }
+    .theme-toggle .tt-icon { font-size: 14px; line-height: 1; }
+
+    /* ===== 亮色主题 ===== */
+    :root[data-theme="light"] {
+      --bg: #f5f7fa; --bg-elevated: #ffffff; --bg-card: #ffffff; --bg-card-hover: #eef1f6;
+      --border: rgba(18,24,40,0.10); --border-strong: rgba(18,24,40,0.18);
+      --text: #1a1e28; --text-muted: #576078; --text-dim: #8a92a6;
+      --accent: #3b5bdb; --accent-soft: rgba(59,91,219,0.10);
+      --accent-2: #0d9488; --accent-2-soft: rgba(13,148,136,0.10);
+      --accent-3: #c026d3; --accent-3-soft: rgba(192,38,211,0.09);
+      --accent-4: #b45309; --accent-4-soft: rgba(180,83,9,0.10);
+      --accent-5: #e11d48; --accent-5-soft: rgba(225,29,72,0.09);
+      --accent-6: #4d7c0f; --accent-6-soft: rgba(77,124,15,0.10);
+      --shadow: 0 12px 40px rgba(18,24,40,0.12);
+    }
+    :root[data-theme="light"] .sidebar { background: linear-gradient(180deg,#ffffff 0%,#eef1f6 100%); }
+    :root[data-theme="light"] .facet-nav { background: linear-gradient(180deg, rgba(245,247,250,0.96) 70%, transparent); }
+    :root[data-theme="light"] .facet-nav a,
+    :root[data-theme="light"] .chip,
+    :root[data-theme="light"] .nav a:hover,
+    :root[data-theme="light"] .theme-toggle,
+    :root[data-theme="light"] .doc-search input { background: rgba(18,24,40,0.035); }
+    :root[data-theme="light"] .arch-layer,
+    :root[data-theme="light"] .detail-block[open] summary { background: rgba(18,24,40,0.022); }
+    :root[data-theme="light"] .mono-block,
+    :root[data-theme="light"] .tree,
+    :root[data-theme="light"] pre.prompt-src { background: #eef1f6; }
+    :root[data-theme="light"] .doc-search-results { background: #ffffff; }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--font);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      min-height: 100vh;
+    }
+    .app {
+      display: grid;
+      grid-template-columns: var(--nav-w) 1fr;
+      min-height: 100vh;
+    }
+    .sidebar {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      border-right: 1px solid var(--border);
+      background: linear-gradient(180deg, #0e1118 0%, #0b0d12 100%);
+      padding: 20px 14px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .brand {
+      padding: 6px 10px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand-kicker {
+      font-size: 11px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--text-dim);
+      margin-bottom: 6px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+    }
+    .brand p {
+      margin: 8px 0 0;
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.45;
+    }
+    .nav-section-label {
+      font-size: 10px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--text-dim);
+      padding: 0 10px;
+      margin-bottom: 6px;
+    }
+    .nav {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .nav a {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 10px;
+      border-radius: 10px;
+      color: var(--text-muted);
+      text-decoration: none;
+      font-size: 13.5px;
+      transition: background .15s, color .15s;
+      border: 1px solid transparent;
+    }
+    .nav a:hover {
+      background: rgba(255,255,255,0.04);
+      color: var(--text);
+    }
+    .nav a.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: rgba(124, 156, 255, 0.22);
+    }
+    .nav .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .nav-foot {
+      margin-top: auto;
+      padding: 12px 10px;
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--text-dim);
+      line-height: 1.5;
+    }
+    .nav a.site-link {
+      font-size: 12.5px;
+    }
+    .nav a.site-link.current {
+      color: var(--accent);
+      background: var(--accent-soft);
+      border-color: rgba(124, 156, 255, 0.22);
+    }
+    .main {
+      min-width: 0;
+      max-width: 1280px;
+      padding: 28px 36px 80px;
+      background:
+        radial-gradient(1200px 500px at 20% -10%, rgba(124,156,255,0.08), transparent 55%),
+        radial-gradient(900px 400px at 90% 0%, rgba(94,234,212,0.05), transparent 50%),
+        var(--bg);
+    }
+    .view { display: none; animation: fadeIn .25s ease; }
+    .view.active { display: block; }
+    /* 锚点跳转时避开 sticky facet-nav 的遮挡 */
+    .main [id] { scroll-margin-top: 64px; }
+    /* 全文搜索框（补 Ctrl+F：跨隐藏 view 检索） */
+    .doc-search { position: relative; margin: 0 0 18px; }
+    .doc-search input {
+      width: 100%; box-sizing: border-box; padding: 8px 12px;
+      background: rgba(255,255,255,0.04); border: 1px solid var(--border);
+      border-radius: 8px; color: var(--text); font-family: var(--font); font-size: 13px;
+    }
+    .doc-search input:focus { outline: none; border-color: var(--accent); background: rgba(124,156,255,0.08); }
+    .doc-search-results {
+      position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: 40;
+      max-height: 62vh; overflow-y: auto; background: var(--bg-elevated, #12151c);
+      border: 1px solid var(--border-strong, var(--border)); border-radius: 10px; padding: 6px;
+      box-shadow: 0 12px 40px rgba(0,0,0,0.5);
+    }
+    .doc-search-results a { display: block; padding: 8px 10px; border-radius: 7px; text-decoration: none; color: var(--text); font-size: 12.5px; line-height: 1.45; }
+    .doc-search-results a:hover, .doc-search-results a.sel { background: var(--accent-soft, rgba(124,156,255,0.12)); }
+    .doc-search-results .r-view { color: var(--text-muted); font-size: 10px; text-transform: uppercase; letter-spacing: .05em; }
+    .doc-search-results .r-title { color: var(--text); font-weight: 600; }
+    .doc-search-results .r-snip { color: var(--text-muted); }
+    .doc-search-results mark { background: rgba(240,171,252,0.30); color: inherit; border-radius: 2px; padding: 0 1px; }
+    .doc-search-empty { padding: 10px; color: var(--text-muted); font-size: 12px; }
+    @keyframes secFlash { 30% { box-shadow: 0 0 0 3px rgba(124,156,255,0.5); } }
+    .section.search-flash { animation: secFlash 1.2s ease; border-radius: 8px; }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: none; }
+    }
+    .view-header {
+      margin-bottom: 28px;
+      max-width: 960px;
+    }
+    .view-header .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 10px;
+    }
+    .view-header h2 {
+      margin: 0 0 10px;
+      font-size: 28px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+    }
+    .view-header .lede {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 15px;
+      max-width: 760px;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 18px 16px;
+      box-shadow: var(--shadow);
+      transition: border-color .15s, background .15s;
+    }
+    .card:hover { border-color: var(--border-strong); background: var(--bg-card-hover); }
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 14px;
+      font-weight: 650;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .card p, .card li {
+      margin: 0;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+    .card ul {
+      margin: 8px 0 0;
+      padding-left: 18px;
+    }
+    .card li { margin: 4px 0; }
+    .card.clickable { cursor: pointer; text-decoration: none; color: inherit; display: block; }
+    .card.clickable:hover { border-color: rgba(124,156,255,0.35); }
+    .section { margin-top: 32px; }
+    .section > h3.section-title {
+      margin: 0 0 14px;
+      font-size: 13px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--text-dim);
+      font-weight: 600;
+    }
+    .arch {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 24px;
+      overflow-x: auto;
+    }
+    .arch-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 760px;
+    }
+    .arch-layer {
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      background: rgba(255,255,255,0.015);
+    }
+    .arch-layer-label {
+      font-size: 11px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--text-dim);
+      margin-bottom: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .arch-layer-label span.hint {
+      letter-spacing: 0;
+      text-transform: none;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .arch-row {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .node {
+      flex: 1;
+      min-width: 120px;
+      border-radius: 12px;
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      cursor: default;
+      transition: transform .15s, border-color .15s, box-shadow .15s;
+    }
+    .node:hover {
+      transform: translateY(-1px);
+      border-color: var(--border-strong);
+      box-shadow: 0 8px 24px rgba(0,0,0,0.25);
+    }
+    .node .name {
+      font-size: 13.5px;
+      font-weight: 650;
+      margin-bottom: 4px;
+    }
+    .node .meta {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-family: var(--mono);
+    }
+    .node.host { border-color: rgba(124,156,255,0.35); background: linear-gradient(180deg, rgba(124,156,255,0.1), transparent); }
+    .node.core { border-color: rgba(94,234,212,0.35); background: linear-gradient(180deg, rgba(94,234,212,0.1), transparent); }
+    .node.svc  { border-color: rgba(240,171,252,0.3); background: linear-gradient(180deg, rgba(240,171,252,0.08), transparent); }
+    .node.ext  { border-color: rgba(251,191,36,0.28); background: linear-gradient(180deg, rgba(251,191,36,0.08), transparent); }
+    .node.mem  { border-color: rgba(163,230,53,0.28); background: linear-gradient(180deg, rgba(163,230,53,0.08), transparent); }
+    .flow-arrow {
+      display: flex;
+      justify-content: center;
+      color: var(--text-dim);
+      font-size: 12px;
+      font-family: var(--mono);
+      letter-spacing: 0.08em;
+      padding: 2px 0;
+    }
+    .principles {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+      margin-top: 16px;
+    }
+    .principle {
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      padding: 14px;
+      background: var(--bg-card);
+    }
+    .principle strong {
+      display: block;
+      font-size: 13px;
+      margin-bottom: 6px;
+    }
+    .principle span {
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .chip {
+      font-size: 12px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      background: rgba(255,255,255,0.03);
+      font-family: var(--mono);
+      cursor: default;
+      user-select: none;
+    }
+    .chip.accent { color: var(--accent); border-color: rgba(124,156,255,0.3); background: var(--accent-soft); }
+    .chip.teal { color: var(--accent-2); border-color: rgba(94,234,212,0.3); background: var(--accent-2-soft); }
+    .chip.pink { color: var(--accent-3); border-color: rgba(240,171,252,0.3); background: var(--accent-3-soft); }
+    .chip.gold { color: var(--accent-4); border-color: rgba(251,191,36,0.3); background: var(--accent-4-soft); }
+    .chip.red { color: var(--accent-5); border-color: rgba(251,113,133,0.3); background: var(--accent-5-soft); }
+    .chip.lime { color: var(--accent-6); border-color: rgba(163,230,53,0.3); background: var(--accent-6-soft); }
+    .detail-block {
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--bg-card);
+      margin-bottom: 14px;
+      overflow: hidden;
+    }
+    .detail-block summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      user-select: none;
+    }
+    .detail-block summary::-webkit-details-marker { display: none; }
+    .detail-block summary .left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 600;
+      font-size: 14px;
+    }
+    .detail-block summary .badge {
+      font-size: 11px;
+      font-family: var(--mono);
+      color: var(--text-dim);
+      border: 1px solid var(--border);
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+    .detail-block[open] summary {
+      border-bottom: 1px solid var(--border);
+      background: rgba(255,255,255,0.02);
+    }
+    .detail-body {
+      padding: 16px;
+      color: var(--text-muted);
+      font-size: 13.5px;
+    }
+    .detail-body p { margin: 0 0 10px; }
+    .detail-body p:last-child { margin-bottom: 0; }
+    .detail-body ul { margin: 0 0 10px; padding-left: 18px; }
+    .detail-body li { margin: 4px 0; }
+    .detail-body code {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--accent-2);
+    }
+    .keymap {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    .keymap th, .keymap td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    .keymap th {
+      color: var(--text-dim);
+      font-weight: 600;
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+    .keymap td:first-child {
+      color: var(--text);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .keymap code {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--accent-2);
+    }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-top: 14px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .legend i {
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      margin-right: 6px;
+      vertical-align: -1px;
+    }
+    .facet-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 0 0 24px;
+      position: sticky;
+      top: 0;
+      z-index: 5;
+      padding: 10px 0;
+      background: linear-gradient(180deg, rgba(11,13,18,0.96) 70%, transparent);
+      backdrop-filter: blur(8px);
+    }
+    .facet-nav a {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      text-decoration: none;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(255,255,255,0.03);
+      transition: color .15s, border-color .15s, background .15s;
+    }
+    .facet-nav a:hover {
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+    .timeline {
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--bg-card);
+      overflow: hidden;
+    }
+    .tl-step {
+      display: grid;
+      grid-template-columns: 48px 1fr;
+      gap: 0 14px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .tl-step:last-child { border-bottom: none; }
+    .tl-num {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--accent);
+      font-weight: 650;
+      padding-top: 2px;
+    }
+    .tl-body strong {
+      display: block;
+      font-size: 13.5px;
+      margin-bottom: 3px;
+    }
+    .tl-body span {
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+    .tl-body code {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--accent-2);
+    }
+    .quote {
+      border-left: 3px solid var(--accent);
+      padding: 10px 14px;
+      margin: 12px 0;
+      background: var(--accent-soft);
+      border-radius: 0 10px 10px 0;
+      font-size: 13.5px;
+      color: var(--text);
+    }
+    .quote.teal { border-left-color: var(--accent-2); background: var(--accent-2-soft); }
+    .quote.gold { border-left-color: var(--accent-4); background: var(--accent-4-soft); }
+    .quote.pink { border-left-color: var(--accent-3); background: var(--accent-3-soft); }
+    .mono-block {
+      font-family: var(--mono);
+      font-size: 12px;
+      background: rgba(0,0,0,0.25);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      overflow-x: auto;
+      color: var(--text-muted);
+      line-height: 1.5;
+      white-space: pre;
+    }
+    .compare {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    .compare .bad, .compare .good {
+      border-radius: 12px;
+      padding: 14px;
+      border: 1px solid var(--border);
+      font-size: 13px;
+    }
+    .compare .bad {
+      background: var(--accent-5-soft);
+      border-color: rgba(251,113,133,0.25);
+    }
+    .compare .good {
+      background: var(--accent-6-soft);
+      border-color: rgba(163,230,53,0.25);
+    }
+    .compare h4 {
+      margin: 0 0 8px;
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-dim);
+    }
+    .compare p { margin: 0; color: var(--text-muted); font-size: 12.5px; }
+    .mock-tui {
+      font-family: var(--mono);
+      font-size: 12.5px;
+      background: #0e1118;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      line-height: 1.55;
+      color: #c8cdd8;
+      overflow-x: auto;
+    }
+    .mock-tui .muted { color: #5c657a; }
+    .mock-tui .accent { color: #7c9cff; }
+    .mock-tui .teal { color: #5eead4; }
+    .mock-tui .gold { color: #fbbf24; }
+    .mock-tui .green { color: #a3e635; }
+    .mock-tui .red { color: #fb7185; }
+    .mock-tui .pink { color: #f0abfc; }
+    .mock-tui .bar { color: #7c9cff; }
+    .callout {
+      border: 1px solid rgba(124,156,255,0.25);
+      background: linear-gradient(180deg, rgba(124,156,255,0.08), transparent);
+      border-radius: 14px;
+      padding: 16px 18px;
+      margin: 16px 0;
+    }
+    .callout strong { color: var(--accent); }
+    .path {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--text-dim);
+    }
+    @media (max-width: 980px) {
+      .app { grid-template-columns: 1fr; }
+      .sidebar { position: relative; height: auto; }
+      .grid-2, .grid-3, .grid-4, .principles, .compare { grid-template-columns: 1fr; }
+      .main { padding: 20px 16px 60px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-kicker">Grok Build</div>
+        <h1>渲染架构</h1>
+        <p>TUI 像素管线 + 零废话文风：从 ACP 事件到终端 cell，再到「没有一句废话」。</p>
+      </div>
+
+      <div class="doc-search">
+        <input id="docSearch" type="search" placeholder="搜索全文 (Ctrl+F)…" autocomplete="off" spellcheck="false" />
+        <div id="docSearchResults" class="doc-search-results" hidden></div>
+      </div>
+
+      <button id="themeToggle" class="theme-toggle" type="button" aria-label="切换明暗主题">
+        <span class="tt-icon">🌙</span><span class="tt-label">暗色</span>
+      </button>
+
+      <div>
+        <div class="nav-section-label">站点</div>
+        <nav class="nav">
+          <a class="site-link" href="/">← 总首页</a>
+          <a class="site-link" href="/harness/">/harness · Harness</a>
+          <a class="site-link current" href="/render/">/render · 本页</a>
+        </nav>
+      </div>
+
+      <div>
+        <div class="nav-section-label">总览</div>
+        <nav class="nav">
+          <a href="#overview" data-view="overview"><span class="dot" style="background:var(--accent)"></span>总览</a>
+          <a href="#principles" data-view="principles"><span class="dot" style="background:var(--accent-2)"></span>设计原则</a>
+          <a href="#crates" data-view="crates"><span class="dot" style="background:var(--accent-3)"></span>Crate 地图</a>
+        </nav>
+      </div>
+
+      <div>
+        <div class="nav-section-label">渲染切面</div>
+        <nav class="nav">
+          <a href="#frame" data-view="frame"><span class="dot" style="background:var(--accent)"></span>帧循环</a>
+          <a href="#scrollback" data-view="scrollback"><span class="dot" style="background:var(--accent-2)"></span>Scrollback</a>
+          <a href="#markdown" data-view="markdown"><span class="dot" style="background:var(--accent-3)"></span>流式 Markdown</a>
+          <a href="#tools" data-view="tools"><span class="dot" style="background:var(--accent-4)"></span>工具卡片</a>
+          <a href="#composer" data-view="composer"><span class="dot" style="background:var(--accent-5)"></span>Composer</a>
+          <a href="#pipeline" data-view="pipeline"><span class="dot" style="background:var(--accent-6)"></span>Draw 管线</a>
+          <a href="#theme" data-view="theme"><span class="dot" style="background:#60a5fa"></span>主题 · 性能</a>
+        </nav>
+      </div>
+
+      <div>
+        <div class="nav-section-label">文风</div>
+        <nav class="nav">
+          <a href="#nofull" data-view="nofull"><span class="dot" style="background:var(--accent-4)"></span>零废话机制</a>
+        </nav>
+      </div>
+
+      <div class="nav-foot">
+        统一站点 · 14-way subagent 探索<br />
+        本页：<code style="color:var(--text-muted)">/render/</code>
+      </div>
+    </aside>
+
+    <main class="main">
+      <!-- ════════ OVERVIEW ════════ -->
+      <section id="view-overview" class="view active">
+        <div class="view-header">
+          <div class="eyebrow">Overview</div>
+          <h2>Grok Build 渲染：为什么好看又安静</h2>
+          <p class="lede">
+            渲染不是「一个 crate 画一切」。Shell 产出对话事实，Pager 用 Elm 状态机持有 UI 模型，
+            Markdown/Mermaid 把内容变成可缓存的行，ratatui-inline 做双缓冲 diff，
+            pager-render 的 <code>draw_frame</code> + 后台 writer 把变更原子写到终端。
+            「没有一句废话」则是 模型 prose 宪法 × 工具结果预算 × UI 默认折叠 × 通道纪律 的四层叠加。
+          </p>
+        </div>
+
+        <div class="arch">
+          <div class="arch-stack">
+            <div class="arch-layer">
+              <div class="arch-layer-label">L0 · 组合根 <span class="hint">binary</span></div>
+              <div class="arch-row">
+                <div class="node host"><div class="name">xai-grok-pager-bin</div><div class="meta">main · install minimal · headless</div></div>
+              </div>
+            </div>
+            <div class="flow-arrow">▼</div>
+            <div class="arch-layer">
+              <div class="arch-layer-label">L1 · 应用编排 <span class="hint">Elm: Action → Effect</span></div>
+              <div class="arch-row">
+                <div class="node core"><div class="name">event_loop</div><div class="meta">select! · throttle · ticks</div></div>
+                <div class="node core"><div class="name">AppView / AgentView</div><div class="meta">state · layout · draw</div></div>
+                <div class="node core"><div class="name">dispatch / effects</div><div class="meta">sync mutate · async IO</div></div>
+              </div>
+            </div>
+            <div class="flow-arrow">▼</div>
+            <div class="arch-layer">
+              <div class="arch-layer-label">L2 · 内容模型 <span class="hint">typed transcript</span></div>
+              <div class="arch-row">
+                <div class="node svc"><div class="name">ScrollbackState</div><div class="meta">entries · groups · layout</div></div>
+                <div class="node svc"><div class="name">RenderBlock</div><div class="meta">user · agent · tool · think</div></div>
+                <div class="node svc"><div class="name">MarkdownContent</div><div class="meta">streaming · wrap cache</div></div>
+              </div>
+            </div>
+            <div class="flow-arrow">▼</div>
+            <div class="arch-layer">
+              <div class="arch-layer-label">L3 · 呈现原语 <span class="hint">pager-render</span></div>
+              <div class="arch-row">
+                <div class="node ext"><div class="name">draw_frame</div><div class="meta">sync output · cursor</div></div>
+                <div class="node ext"><div class="name">Theme / glyphs</div><div class="meta">quantize · tmTheme</div></div>
+                <div class="node ext"><div class="name">TerminalContext</div><div class="meta">KKP · OSC8 · Kitty</div></div>
+              </div>
+            </div>
+            <div class="flow-arrow">▼</div>
+            <div class="arch-layer">
+              <div class="arch-layer-label">L4 · 终端引擎 <span class="hint">ratatui-inline</span></div>
+              <div class="arch-row">
+                <div class="node mem"><div class="name">双缓冲 diff</div><div class="meta">flush_with_links → bool</div></div>
+                <div class="node mem"><div class="name">Inline viewport</div><div class="meta">autoresize · clear 重绘</div></div>
+                <div class="node mem"><div class="name">TermWriter</div><div class="meta">后台线程 · 0-byte idle</div></div>
+              </div>
+            </div>
+          </div>
+          <div class="legend">
+            <span><i style="background:var(--accent)"></i>Host / Binary</span>
+            <span><i style="background:var(--accent-2)"></i>App 状态</span>
+            <span><i style="background:var(--accent-3)"></i>Transcript</span>
+            <span><i style="background:var(--accent-4)"></i>Presentation</span>
+            <span><i style="background:var(--accent-6)"></i>Terminal I/O</span>
+          </div>
+        </div>
+
+        <div class="section">
+          <h3 class="section-title">一句话心智模型</h3>
+          <div class="callout">
+            <strong>Shell 产出对话事实；Pager 用 Elm 持有 UI；Markdown 冻结前缀 + 增量 wrap；
+            ratatui-inline 差分写 cell；draw_frame 保护光标 blink 与终端写入背压。</strong>
+            用户感觉「没有废话」，是因为过程信息大多从未以散文进入视野中心——它们是 verb 聚合、turn status、todo pane。
+          </div>
+        </div>
+
+        <div class="section">
+          <h3 class="section-title">切面入口</h3>
+          <div class="grid-3">
+            <a class="card clickable" href="#frame" data-view="frame">
+              <h3>帧循环</h3>
+              <p>biased select! · ACP 节流 · animation demand · idle 零字节</p>
+            </a>
+            <a class="card clickable" href="#scrollback" data-view="scrollback">
+              <h3>Scrollback</h3>
+              <p>typed blocks · verb-group · sticky · 虚拟滚动</p>
+            </a>
+            <a class="card clickable" href="#markdown" data-view="markdown">
+              <h3>流式 Markdown</h3>
+              <p>checkpoint freeze · OpenCodeHighlighter · pretty transforms</p>
+            </a>
+            <a class="card clickable" href="#tools" data-view="tools">
+              <h3>工具卡片</h3>
+              <p>一行动词 · Truncated · turn_status 分离</p>
+            </a>
+            <a class="card clickable" href="#composer" data-view="composer">
+              <h3>Composer</h3>
+              <p>TextArea chips · slash/@ · ghost · 发送队列</p>
+            </a>
+            <a class="card clickable" href="#nofull" data-view="nofull">
+              <h3>零废话</h3>
+              <p>output_efficiency · concise tools · UI 折叠</p>
+            </a>
+          </div>
+        </div>
+
+        <div class="section">
+          <h3 class="section-title">Mock：用户眼里的一帧</h3>
+          <div class="mock-tui">
+<span class="muted">┌ status ────────────────────────────────────────────────────┐</span>
+<span class="accent">│</span> <span class="teal">[plan]</span> <span class="muted">·</span> 12.3k/50k tokens <span class="muted">·</span> 3m                    <span class="muted">│</span>
+<span class="muted">└────────────────────────────────────────────────────────────┘</span>
+
+<span class="bar">┃</span> <span class="gold">❯</span> 拆分 grok build 渲染逻辑，做成可视化
+
+<span class="muted">❙</span> <span class="muted">Read 4 files, Searched 2 patterns</span>
+<span class="green">┃</span> <span class="green">Edit</span> docs/render/index.html <span class="green">+240</span><span class="red">/-0</span>
+<span class="muted">│</span>   <span class="muted">Thought for 1.2s</span>
+
+Agent 正文是 <span class="teal">pretty markdown</span>：标题、代码高亮、表格……
+没有「I'll now open…」墙文——过程在工具行与状态条。
+
+<span class="gold">⠧</span> <span class="muted">Run</span> cargo test 0.2s                    <span class="muted">1m20s ⇣12k [stop]</span>
+
+<span class="muted">╭──────────────────────────────────────────────────────────╮</span>
+<span class="muted">│</span> <span class="gold">❯</span> _                                                      <span class="muted">│</span>
+<span class="muted">╰─</span> <span class="muted">model · yolo</span> <span class="muted">────────────────────────────────────────╯</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ════════ PRINCIPLES ════════ -->
+      <section id="view-principles" class="view">
+        <div class="view-header">
+          <div class="eyebrow">Principles</div>
+          <h2>设计原则</h2>
+          <p class="lede">渲染好看、安静、快——三件事被拆进不同层，互相不越界。</p>
+        </div>
+
+        <div class="principles">
+          <div class="principle">
+            <strong>1. 内容 vs 绘制分离</strong>
+            <span><code>BlockContent</code> 只产 <code>BlockOutput</code>；<code>EntryRenderer</code> 写 cell。可测、可虚拟滚动。</span>
+          </div>
+          <div class="principle">
+            <strong>2. 前缀永不重算</strong>
+            <span>Markdown checkpoint 冻结已完成块；wrap 按 generation 缓存；滚动只 paint 视口。</span>
+          </div>
+          <div class="principle">
+            <strong>3. Idle = 零字节</strong>
+            <span>无 cell 变化且光标不变 → discard 帧缓冲；保护光标 blink，省电省终端写入。</span>
+          </div>
+          <div class="principle">
+            <strong>4. 状态与结果分离</strong>
+            <span>「正在做什么」在 turn_status 一行；结果在可折叠工具卡。禁止进度日志洪水。</span>
+          </div>
+          <div class="principle">
+            <strong>5. 默认折叠，展开是特权</strong>
+            <span>verb-group 合成 <code>Read 3 files</code>；thinking 收成时长；破坏性操作不跟读操作糊成一团。</span>
+          </div>
+          <div class="principle">
+            <strong>6. Harness 已展示则勿复述</strong>
+            <span>plan / diff / todo 由 UI 渲染；模型 prompt 明确禁止再贴一遍全文。</span>
+          </div>
+          <div class="principle">
+            <strong>7. Elm 状态机</strong>
+            <span>input → Action → dispatch（sync）→ Effect（async）→ TaskResult。无 IO 的 dispatch 可测。</span>
+          </div>
+          <div class="principle">
+            <strong>8. 能力探测 fail-closed</strong>
+            <span>未知终端跳过 KKP/图形；truecolor 主题在低能力终端隐藏。启动安全 &gt; 乐观启用。</span>
+          </div>
+          <div class="principle">
+            <strong>9. 比例原则</strong>
+            <span><code>output_efficiency</code>：像技术博文一样写，但长度跟任务复杂度成比例——反 filler，不是反语法。</span>
+          </div>
+        </div>
+
+        <div class="section">
+          <h3 class="section-title">三种 ScreenMode</h3>
+          <table class="keymap">
+            <thead><tr><th>模式</th><th>Viewport</th><th>历史</th><th>代价</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>Fullscreen</td>
+                <td>Alt-screen 全屏</td>
+                <td>应用内 <code>ScrollbackPane</code> 虚拟滚动</td>
+                <td>完整 theming / 选择 / sticky</td>
+              </tr>
+              <tr>
+                <td>Inline</td>
+                <td>主屏底部 pinned viewport</td>
+                <td>应用模型 + 贴底视口</td>
+                <td>resize：autoresize 重算视口 + clear + 应用内重绘</td>
+              </tr>
+              <tr>
+                <td>Minimal</td>
+                <td>小 live region</td>
+                <td><strong>终端原生 scrollback</strong>（<code>insert_before</code> 只写一次）</td>
+                <td>无完整交互 ScrollbackPane；固定 16 色</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ════════ CRATES ════════ -->
+      <section id="view-crates" class="view">
+        <div class="view-header">
+          <div class="eyebrow">Crates</div>
+          <h2>Crate 地图</h2>
+          <p class="lede">渲染相关 crate 的依赖与边界。Shell 不画 UI；像素全在 pager 侧。</p>
+        </div>
+
+        <div class="mono-block">xai-grok-pager-bin
+  ├── xai-grok-pager          # 产品状态 / views / scrollback
+  │     ├── xai-grok-pager-render   # theme · draw · terminal probe
+  │     ├── xai-grok-markdown       # streaming MD → Line/Span
+  │     ├── xai-grok-mermaid        # lazy PNG (out-of-process)
+  │     ├── xai-ratatui-inline      # double buffer · inline viewport
+  │     ├── xai-ratatui-textarea    # composer editor
+  │     └── xai-tty-utils           # detach children from TTY
+  ├── xai-grok-pager-minimal  # native scrollback path (IoC seam)
+  └── xai-grok-shell          # agent / ACP server — NOT UI</div>
+
+        <div class="section">
+          <h3 class="section-title">职责表</h3>
+          <table class="keymap">
+            <thead><tr><th>Crate</th><th>职责</th><th>关键路径</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>pager</td>
+                <td>AppView、scrollback、views、ACP tracker</td>
+                <td class="path">crates/codegen/xai-grok-pager/src/</td>
+              </tr>
+              <tr>
+                <td>pager-render</td>
+                <td>draw_frame、Theme、glyphs、clipboard、能力探测</td>
+                <td class="path">crates/codegen/xai-grok-pager-render/src/</td>
+              </tr>
+              <tr>
+                <td>markdown</td>
+                <td>StreamingMarkdownRenderer、syntect、pretty transforms</td>
+                <td class="path">crates/codegen/xai-grok-markdown/src/</td>
+              </tr>
+              <tr>
+                <td>ratatui-inline</td>
+                <td>差分 Terminal、insert_before、OSC8 link 层</td>
+                <td class="path">crates/codegen/xai-ratatui-inline/</td>
+              </tr>
+              <tr>
+                <td>ratatui-textarea</td>
+                <td>多行编辑、原子 chip、wrap</td>
+                <td class="path">crates/codegen/xai-ratatui-textarea/</td>
+              </tr>
+              <tr>
+                <td>pager-minimal</td>
+                <td>commit 历史 + live 区；经 fn-pointer IoC 挂到 pager</td>
+                <td class="path">crates/codegen/xai-grok-pager-minimal/</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="section">
+          <h3 class="section-title">Minimal IoC 缝</h3>
+          <p style="color:var(--text-muted);font-size:13.5px;max-width:720px">
+            pager 不能依赖 minimal（否则 cargo cycle），minimal 又要读 AppView。
+            解法：二进制组合根在启动时 <code>minimal::install()</code>，
+            把 <code>draw</code> fn-pointer 塞进 pager 的 <code>minimal_hook</code>。
+          </p>
+        </div>
+      </section>
+
+      <!-- ════════ FRAME ════════ -->
+      <section id="view-frame" class="view">
+        <div class="view-header">
+          <div class="eyebrow">Facet · Frame</div>
+          <h2>帧循环</h2>
+          <p class="lede">薄 <code>tokio::select!</code> 只做 IO 管道；状态与渲染委托给 AppView。不是每事件必画。</p>
+        </div>
+        <nav class="facet-nav">
+          <a href="#frame-loop">循环</a>
+          <a href="#frame-draw">何时画</a>
+          <a href="#frame-acp">ACP → UI</a>
+          <a href="#frame-lifecycle">一帧生命周期</a>
+        </nav>
+
+        <div id="frame-loop" class="section">
+          <h3 class="section-title">事件源（biased 优先级）</h3>
+          <div class="timeline">
+            <div class="tl-step"><div class="tl-num">01</div><div class="tl-body"><strong>cancel / quit</strong><span>最高优先级，避免被 ACP 淹没</span></div></div>
+            <div class="tl-step"><div class="tl-num">02</div><div class="tl-body"><strong>ACP</strong><span>仅当 <code>input_rx</code> 空；batch drain ≤32；键盘随时抢占</span></div></div>
+            <div class="tl-step"><div class="tl-num">03</div><div class="tl-body"><strong>TaskResult / progress</strong><span>effects 回流 → 再 dispatch</span></div></div>
+            <div class="tl-step"><div class="tl-num">04</div><div class="tl-body"><strong>键盘 / 鼠标</strong><span>独立 reader 线程 poll → mpsc；paste coalesce</span></div></div>
+            <div class="tl-step"><div class="tl-num">05</div><div class="tl-body"><strong>resize debounce · deferred draw · scroll · animation</strong><span>软件 cadence，非 OS vsync</span></div></div>
+            <div class="tl-step"><div class="tl-num">06</div><div class="tl-body"><strong>voice（最后）</strong><span>~5–20Hz，故意最低</span></div></div>
+          </div>
+        </div>
+
+        <div id="frame-draw" class="section">
+          <h3 class="section-title">何时触发 draw</h3>
+          <table class="keymap">
+            <thead><tr><th>源</th><th>策略</th></tr></thead>
+            <tbody>
+              <tr><td>键鼠（有视觉变化）</td><td><strong>立即</strong></td></tr>
+              <tr><td>仅 Resize</td><td><strong>16ms debounce</strong></td></tr>
+              <tr><td>ACP state_changed</td><td><code>min_draw_interval</code> 节流；过快则 schedule 补画</td></tr>
+              <tr><td>animation_tick</td><td>仅 <code>app.tick()==true</code>（spinner / wave）</td></tr>
+              <tr><td>Idle</td><td><strong>不 tick、不 draw</strong> → 光标能真正 blink</td></tr>
+            </tbody>
+          </table>
+          <div class="chips" style="margin-top:14px">
+            <span class="chip accent">GROK_MIN_DRAW_MS</span>
+            <span class="chip teal">display_refresh probe</span>
+            <span class="chip pink">TickDemand::{None,Slow,Fast}</span>
+          </div>
+        </div>
+
+        <div id="frame-acp" class="section">
+          <h3 class="section-title">ACP → Scrollback</h3>
+          <div class="mono-block">shell (xai-grok-shell)
+  ──ACP──► acp_handler::handle
+              │
+              ▼
+         AcpUpdateTracker
+              │
+              ├─ AgentMessageChunk → AgentMessageBlock::push_chunk
+              ├─ AgentThoughtChunk → ThinkingBlock
+              ├─ ToolCall / Update  → ToolCallBlock::*
+              └─ UserMessageChunk  → UserPromptBlock</div>
+          <p style="color:var(--text-muted);font-size:13px;margin-top:12px">
+            后台 agent 的 chunk 仍写入自己的 scrollback；只有活动视图受影响才返回 needs_draw。
+          </p>
+        </div>
+
+        <div id="frame-lifecycle" class="section">
+          <h3 class="section-title">一帧生命周期</h3>
+          <div class="timeline">
+            <div class="tl-step"><div class="tl-num">A</div><div class="tl-body"><strong>BeginSynchronizedUpdate</strong><span>CSI ?2026h 同步输出（DEC 私有模式），防 tmux/zellij 撕裂</span></div></div>
+            <div class="tl-step"><div class="tl-num">B</div><div class="tl-body"><strong>autoresize + get_frame</strong><span>业务 paint Buffer + 收集 OSC8 LinkSpans</span></div></div>
+            <div class="tl-step"><div class="tl-num">C</div><div class="tl-body"><strong>flush_with_links()</strong><span>cell diff → has_changes: bool</span></div></div>
+            <div class="tl-step"><div class="tl-num">D</div><div class="tl-body"><strong>swap_buffers</strong><span>若无变化且 cursor 不变 → discard → 0 bytes</span></div></div>
+            <div class="tl-step"><div class="tl-num">E</div><div class="tl-body"><strong>CursorState.apply</strong><span>去重 Show/Hide/MoveTo，保护 blink</span></div></div>
+            <div class="tl-step"><div class="tl-num">F</div><div class="tl-body"><strong>EndSynchronizedUpdate + TermWriter</strong><span>mpsc → term-writer 线程 → 受控终端 stderr fd</span></div></div>
+          </div>
+          <div class="quote" style="margin-top:16px">
+            绕开 ratatui 的 <code>try_draw</code>：它每帧无条件发 cursor 序列，会重置 blink。
+          </div>
+        </div>
+
+        <div class="section" id="frame-extra">
+          <h3 class="section-title">补充 · 事件循环清单是骨架简化版</h3>
+          <div class="grid-2">
+            <div class="card">
+              <h3>biased select 还有约 10 个 arm</h3>
+              <p>清单省了：<code>bg_update_rx</code>、billing/gate/subscription/roster/recap 五个轮询、config 热重载 watcher、系统外观 watcher、leader/reconnect 生命周期。循环顶 <code>run_pending_suspends</code> 消费 $EDITOR/$PAGER 挂起（非 select arm）。</p>
+            </div>
+            <div class="card">
+              <h3>第四种「面」+ Inline 全高</h3>
+              <p>Headless 单轮（<code>grok -p</code>，<code>headless.rs</code>）不经三模式渲染，是第四种面；Inline 还有 no-alt-screen 全高子模式：alt-screen 不可用（<code>--no-alt-screen</code> / zellij / tmux control）时铺满整屏冒充 fullscreen。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ════════ SCROLLBACK ════════ -->
+      <section id="view-scrollback" class="view">
+        <div class="view-header">
+          <div class="eyebrow">Facet · Scrollback</div>
+          <h2>Scrollback 块系统</h2>
+          <p class="lede">typed block transcript：用户/助手是「开放」块；thinking/tool 是可折叠、可分组的 chrome。</p>
+        </div>
+        <nav class="facet-nav">
+          <a href="#scrollback-types">类型树</a>
+          <a href="#scrollback-layout">布局</a>
+          <a href="#scrollback-groups">分组</a>
+          <a href="#scrollback-paint">绘制</a>
+        </nav>
+
+        <div id="scrollback-types" class="section">
+          <h3 class="section-title">RenderBlock 分类</h3>
+          <div class="grid-3">
+            <div class="card">
+              <h3>对话主线</h3>
+              <ul>
+                <li><code>UserPrompt</code> — 色带分隔 · sticky</li>
+                <li><code>AgentMessage</code> — 流式 MD · 不可 fold</li>
+                <li><code>Thinking</code> — 默认 Truncated → finish Collapsed</li>
+              </ul>
+            </div>
+            <div class="card">
+              <h3>工具 / 任务</h3>
+              <ul>
+                <li>Execute · Read · Edit · Search…</li>
+                <li><code>SubagentBlock</code> 一行 activity</li>
+                <li><code>BgTaskBlock</code> 始终 collapsed</li>
+              </ul>
+            </div>
+            <div class="card">
+              <h3>系统 chrome</h3>
+              <ul>
+                <li><code>SessionEvent</code> · System · Btw</li>
+                <li>ContextInfo · CreditLimit</li>
+                <li>Turn status <em>不在</em> scrollback 里</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <div id="scrollback-layout" class="section">
+          <h3 class="section-title">水平几何</h3>
+          <div class="mono-block">│ A │ PL │     Content (flex)     │ PR │
+  1   2         Min(1)              1
+
+A  = accent ┃（collapsed groupable 用 dim ❙）
+PL/PR = block padding（compact 时压缩）
+选择框画进 outer viewport pad，不占 content 列</div>
+          <div class="grid-2" style="margin-top:16px">
+            <div class="card">
+              <h3>高度策略</h3>
+              <p>bulk 用 estimate；进入视口才 exact measure；<code>virtual_y: Vec&lt;usize&gt;</code> 支持超长会话。</p>
+            </div>
+            <div class="card">
+              <h3>DisplayMode</h3>
+              <p><code>Collapsed</code> 一行摘要 · <code>Truncated</code> 预览（Execute 头尾 · Thinking 仅尾） · <code>Expanded</code> 全文。</p>
+            </div>
+          </div>
+        </div>
+
+        <div id="scrollback-groups" class="section">
+          <h3 class="section-title">两套 fold（verb 优先）</h3>
+          <table class="keymap">
+            <thead><tr><th>GroupKind</th><th>条件</th><th>UI</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>VerbRun</td>
+                <td>连续只读工具 + finished thoughts（默认 on）</td>
+                <td><code>Read 3 files, Searched 2 patterns</code></td>
+              </tr>
+              <tr>
+                <td>Truncation</td>
+                <td>密排 collapsed 超过 <code>group_max_visible</code></td>
+                <td><code>╶╶ N more</code> / <code>Ran 6 commands</code></td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="quote teal" style="margin-top:14px">
+            Execute / Edit <strong>不进 eager verb fold</strong>——破坏性操作必须单独露脸。
+          </div>
+        </div>
+
+        <div id="scrollback-paint" class="section">
+          <h3 class="section-title">绘制路径</h3>
+          <div class="timeline">
+            <div class="tl-step"><div class="tl-num">1</div><div class="tl-body"><strong>prepare_layout(width, height)</strong><span>dirty heights · groups · sticky descriptors</span></div></div>
+            <div class="tl-step"><div class="tl-num">2</div><div class="tl-body"><strong>render_scrolled_entries</strong><span>只 walk 视口窗口；skip_rows 处理半可见</span></div></div>
+            <div class="tl-step"><div class="tl-num">3</div><div class="tl-body"><strong>EntryRenderer</strong><span>Accented + Padded + BlockOutput → Buffer</span></div></div>
+            <div class="tl-step"><div class="tl-num">4</div><div class="tl-body"><strong>post-pass</strong><span>SelectionBox · OSC8 · search invert · media</span></div></div>
+          </div>
+        </div>
+
+        <div class="section" id="scrollback-extra">
+          <h3 class="section-title">补充 · 三处未画出的热机制</h3>
+          <div class="grid-3">
+            <div class="card">
+              <h3>ScratchBuffer 半可见渲染</h3>
+              <p>clipped entry 先整块渲进可复用 scratch buffer，再逐 cell 拷可见行——最热内层循环之一（<code>render.rs:72–88</code>，bench.md 专门讲）。文档只提了 skip_rows。</p>
+            </div>
+            <div class="card">
+              <h3>Sticky headers + ScrollAnchor</h3>
+              <p>user prompt 滚过后钉为 sticky header（<code>sticky.rs</code>，默认 true）；宽度变化/折叠时用 <code>ScrollAnchor</code> 保持视口内容不跳。</p>
+            </div>
+            <div class="card">
+              <h3>离屏 render 缓存驱逐</h3>
+              <p>离屏 entry 的 markdown wrap 缓存会被逐出以控内存（<code>evict_offscreen_render_caches</code>，<code>block.rs:960</code>）。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ════════ MARKDOWN ════════ -->
+      <section id="view-markdown" class="view">
+        <div class="view-header">
+          <div class="eyebrow">Facet · Markdown</div>
+          <h2>流式 Markdown</h2>
+          <p class="lede">不是增量 AST——是「未冻结尾巴全量 re-parse + depth-0 checkpoint 冻结 prefix」。</p>
+        </div>
+        <nav class="facet-nav">
+          <a href="#markdown-pipe">管线</a>
+          <a href="#markdown-freeze">Checkpoint</a>
+          <a href="#markdown-hl">高亮</a>
+          <a href="#markdown-pretty">Pretty</a>
+        </nav>
+
+        <div id="markdown-pipe" class="section">
+          <h3 class="section-title">端到端</h3>
+          <div class="mono-block">token chunk
+  → MarkdownContent::push_chunk
+  → StreamingMarkdownRenderer::push_and_render
+       ① LatexDelimiterNormalizer
+       ② truncate to FrozenState
+       ③ parse+render tail only (pulldown-cmark)
+       ④ append; maybe advance freeze
+  → ensure_wrapped (增量 word-wrap)
+  → BlockOutput → scrollback + OSC8</div>
+        </div>
+
+        <div id="markdown-freeze" class="section">
+          <h3 class="section-title">何时能 freeze</h3>
+          <p style="color:var(--text-muted);font-size:13.5px">仅 <code>depth==0</code> 块边界：Heading / Paragraph(+blank) / CodeBlock(closed) / List / Table / ThematicBreak…</p>
+          <div class="grid-2" style="margin-top:12px">
+            <div class="card">
+              <h3>可 freeze</h3>
+              <p>顶层段落结束、闭合 fence、分割线。冻结后 <code>Vec&lt;Line&gt;</code> 对象稳定，UI 抖动少。</p>
+            </div>
+            <div class="card">
+              <h3>永不 freeze（在容器内）</h3>
+              <p>list / quote / table 内部。整容器留在 tail，每 chunk 重算——靠 closed-fence memo 控 syntect。</p>
+            </div>
+          </div>
+          <div class="quote" style="margin-top:14px">
+            无 checkpoint：每 chunk O(N) → 总 <strong>O(N²)</strong>。有 checkpoint：摊销后约 <strong>O(N)</strong>。
+          </div>
+        </div>
+
+        <div id="markdown-hl" class="section">
+          <h3 class="section-title">语法高亮双路径</h3>
+          <table class="keymap">
+            <thead><tr><th>场景</th><th>实现</th></tr></thead>
+            <tbody>
+              <tr><td>Batch / finish()</td><td><code>HighlightLines</code> 整块</td></tr>
+              <tr><td>Streaming open fence</td><td><code>OpenCodeHighlighter</code>：按行 commit ParseState，O(N)</td></tr>
+              <tr><td>List 内已闭合 fence</td><td><code>closed_memo</code>（256 KiB body 预算）</td></tr>
+            </tbody>
+          </table>
+          <div class="chips" style="margin-top:12px">
+            <span class="chip accent">syntect + two-face</span>
+            <span class="chip teal">grok-night.tmTheme</span>
+            <span class="chip pink">tokyo-night.tmTheme</span>
+          </div>
+        </div>
+
+        <div id="markdown-pretty" class="section">
+          <h3 class="section-title">Pretty 语义替换</h3>
+          <div class="grid-3">
+            <div class="card"><h3>列表</h3><p><code>-</code> → <code>•</code></p></div>
+            <div class="card"><h3>引用</h3><p><code>&gt;</code> → <code>│</code></p></div>
+            <div class="card"><h3>规则</h3><p><code>---</code> → <code>───</code></p></div>
+            <div class="card"><h3>链接</h3><p><code>[t](u)</code> → <code>t (u)</code> + OSC8</p></div>
+            <div class="card"><h3>表格</h3><p>盒线预排版，按 viewport 缩列宽</p></div>
+            <div class="card"><h3>Mermaid</h3><p>内联 Unicode 框；PNG 懒 + 子进程</p></div>
+          </div>
+        </div>
+
+        <div class="section" id="markdown-extra">
+          <h3 class="section-title">补充 · LaTeX / 数学排版子系统</h3>
+          <div class="callout">
+            整个 <code style="font-family:var(--mono)">xai-grok-markdown/src/latex/</code>（<code>MathBox</code> · commands · environments · symbols）把 <code>$…$</code> / <code>\[…\]</code> 渲成 Unicode 数学排版（<code>latex/math_box.rs</code>）。文档此前只提了 <code>LatexDelimiterNormalizer</code> 一环，漏了整套 MathBox 排版。
+          </div>
+        </div>
+      </section>
+
+      <!-- ════════ TOOLS ════════ -->
+      <section id="view-tools" class="view">
+        <div class="view-header">
+          <div class="eyebrow">Facet · Tools</div>
+          <h2>工具卡片 UX</h2>
+          <p class="lede">一行动词卡 + 可选深潜 + 固定状态条。高信息密度，无废话。</p>
+        </div>
+        <nav class="facet-nav">
+          <a href="#tools-pattern">模式</a>
+          <a href="#tools-types">类型</a>
+          <a href="#tools-status">状态条</a>
+          <a href="#tools-density">密度原则</a>
+        </nav>
+
+        <div id="tools-pattern" class="section">
+          <h3 class="section-title">三层信息</h3>
+          <div class="grid-3">
+            <div class="card">
+              <h3>Scrollback 块</h3>
+              <p>这次工具做了什么（默认可折叠）</p>
+            </div>
+            <div class="card">
+              <h3>Turn status</h3>
+              <p>此刻在干什么（1 行，idle 高度 0）</p>
+            </div>
+            <div class="card">
+              <h3>顶栏 chip</h3>
+              <p>目标 / MCP / token 预算</p>
+            </div>
+          </div>
+          <div class="mock-tui" style="margin-top:16px">
+<span class="muted">❙</span> <span class="muted">Read 3 files, Searched 2 patterns</span>
+<span class="green">┃</span> <span class="green">Edit</span> src/lib.rs <span class="green">+12</span><span class="red">/-3</span>
+<span class="accent">┃</span> <span class="accent">Run</span> <span class="muted">$</span> cargo test
+
+<span class="gold">⠧</span> <span class="muted">Run</span> cargo test 0.2s              <span class="muted">1m20s ⇣12k [stop]</span>
+          </div>
+        </div>
+
+        <div id="tools-types" class="section">
+          <h3 class="section-title">折叠标题形态</h3>
+          <table class="keymap">
+            <thead><tr><th>工具</th><th>Collapsed</th><th>展开</th></tr></thead>
+            <tbody>
+              <tr><td>Read</td><td><code>Read main.rs (1-10)</code></td><td>前 5 + 后 3 行 + 行号 gutter</td></tr>
+              <tr><td>Edit</td><td><code>Edit path +N/-M</code></td><td>高亮 diff；file-scoped HL 渐进升级</td></tr>
+              <tr><td>Execute</td><td>description 或 <code>$ cmd</code></td><td>Truncated 头尾 stdout；失败红 bullet</td></tr>
+              <tr><td>Search</td><td><code>Search "p" (3 matches…)</code></td><td>按文件分组匹配行</td></tr>
+              <tr><td>Web*</td><td>query / URL + count</td><td>最多 10 行 + Enter 全屏</td></tr>
+              <tr><td>MCP Use</td><td><code>Server Action</code></td><td>key:value + 预览；不进 eager verb fold</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div id="tools-status" class="section">
+          <h3 class="section-title">Turn status 是「正在发生」的真理源</h3>
+          <div class="mono-block">⠧ Run command 0.2s              1m20s ⇣12k [stop]
+│  spinner + activity（≤40 chars）│  timers + tokens + actions</div>
+          <ul style="color:var(--text-muted);font-size:13.5px;margin-top:12px">
+            <li>Idle → 整行高度 0（消失）</li>
+            <li>Tool 有 description → 用 <code>{subject}…</code>，不写 "Waiting for"</li>
+            <li>watching · N monitors 用更慢脉冲，不抢主 spinner</li>
+          </ul>
+        </div>
+
+        <div id="tools-density" class="section">
+          <h3 class="section-title">密度原则</h3>
+          <div class="grid-2">
+            <div class="card"><h3>动词优先</h3><p>动作 · 目标 · 规模（count/diffstat）</p></div>
+            <div class="card"><h3>默认折叠</h3><p>展开是特权；全文进 fullscreen</p></div>
+            <div class="card"><h3>状态 / 结果分离</h3><p>running 不 dump stdout 进历史墙</p></div>
+            <div class="card"><h3>失败最小红色</h3><p>红 bullet / · N failed，不整页红</p></div>
+            <div class="card"><h3>相同动词聚合</h3><p>Read 10 files &gt; 10 行 basename</p></div>
+            <div class="card"><h3>破坏性不对称</h3><p>Edit/Execute 不进 eager fold</p></div>
+          </div>
+        </div>
+
+        <div class="section" id="tools-edit-hl">
+          <h3 class="section-title">补充 · Edit 块异步语法高亮 worker</h3>
+          <p style="color:var(--text-muted);font-size:13.5px">
+            diff 高亮 UI 线程只做 hunk 级；独立 <code>std::thread</code> + mpsc worker 把高亮升级到 file-scoped（受 <code>EDIT_HL_MAX_BYTES/LINES</code> 上限约束）。见 <code>app/edit_highlight_worker.rs</code>。
+          </p>
+        </div>
+      </section>
+
+      <!-- ════════ COMPOSER ════════ -->
+      <section id="view-composer" class="view">
+        <div class="view-header">
+          <div class="eyebrow">Facet · Composer</div>
+          <h2>Composer 输入</h2>
+          <p class="lede">TextArea 原子编辑核 + PromptWidget 领域叠加 + AgentView 键位编排。</p>
+        </div>
+        <nav class="facet-nav">
+          <a href="#composer-stack">分层</a>
+          <a href="#composer-chips">Chips</a>
+          <a href="#composer-ux">手感</a>
+        </nav>
+
+        <div id="composer-stack" class="section">
+          <h3 class="section-title">分层</h3>
+          <table class="keymap">
+            <thead><tr><th>层</th><th>类型</th><th>职责</th></tr></thead>
+            <tbody>
+              <tr><td>编辑核</td><td><code>TextArea</code></td><td>缓冲 · wrap · 光标 · undo · 原子 element</td></tr>
+              <tr><td>领域壳</td><td><code>PromptWidget</code></td><td>@ / slash / ghost / image；不处理 focus</td></tr>
+              <tr><td>编排</td><td><code>AgentView</code></td><td>键位优先级 · dropdown · 发送 / 队列</td></tr>
+              <tr><td>副作用</td><td><code>dispatch/prompt</code></td><td>入队 · ACP · slash 执行</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div id="composer-chips" class="section">
+          <h3 class="section-title">原子 chip</h3>
+          <div class="chips">
+            <span class="chip accent">KIND_PASTE · [Pasted: N lines]</span>
+            <span class="chip teal">KIND_FILE_REF · @path</span>
+            <span class="chip pink">KIND_IMAGE · [Image #N]</span>
+          </div>
+          <p style="color:var(--text-muted);font-size:13.5px;margin-top:12px">
+            光标不能落在 chip 内部；删除/选区扩展到边界；undo group 一次撤销整次补全。
+          </p>
+        </div>
+
+        <div id="composer-ux" class="section">
+          <h3 class="section-title">为什么「紧」</h3>
+          <div class="grid-2">
+            <div class="card">
+              <h3>Placeholder 哲学</h3>
+              <p>默认 <strong>"Build anything"</strong>——一句意图，不是操作手册。仅 unfocused + empty 显示；聚焦时空输入只留 caret。</p>
+            </div>
+            <div class="card">
+              <h3>Ghost 分层</h3>
+              <p>slash args / shell 补全 / next-prompt suggestion 就地续写；互斥门控，不抢行。</p>
+            </div>
+            <div class="card">
+              <h3>Dropdown 对齐</h3>
+              <p>Fullscreen 锚在 prompt 上方；Minimal 锚下方。Clear + 同 inset，选中行居中滚动。</p>
+            </div>
+            <div class="card">
+              <h3>发送反馈</h3>
+              <p>composer 立刻清空；运行中 → queue 行；空 Enter + 有队列 = send now。Shortcuts bar 状态驱动。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ════════ PIPELINE ════════ -->
+      <section id="view-pipeline" class="view">
+        <div class="view-header">
+          <div class="eyebrow">Facet · Pipeline</div>
+          <h2>Draw 管线细节</h2>
+          <p class="lede">pager-render 的 presentation primitives：与 event loop 解耦的帧写出。</p>
+        </div>
+        <nav class="facet-nav">
+          <a href="#pipeline-draw">draw_frame</a>
+          <a href="#pipeline-renderable">Renderable</a>
+          <a href="#pipeline-term">终端能力</a>
+        </nav>
+
+        <div id="pipeline-draw" class="section">
+          <h3 class="section-title">TermWriter 解耦</h3>
+          <div class="quote gold">
+            事件循环只 <code>send(Vec&lt;u8&gt;)</code>；慢终端只卡 writer 线程。
+            挂起 $EDITOR 前 <code>WriterSync::wait_drained</code>，避免帧字节落到子进程 alt-screen。
+          </div>
+        </div>
+
+        <div id="pipeline-renderable" class="section">
+          <h3 class="section-title">Renderable 契约</h3>
+          <div class="mono-block">trait Renderable {
+    fn render(&self, area: Rect, buf: &mut Buffer);
+    fn desired_height(&self, width: u16) -> u16; // 必须廉价
+}</div>
+          <p style="color:var(--text-muted);font-size:13.5px;margin-top:12px">
+            装饰组合：<code>Padded(Accented(BlockRenderer))</code>。生产路径用 <code>EntryRenderer</code> 内联同一布局 + wave/skip_rows。
+          </p>
+        </div>
+
+        <div id="pipeline-term" class="section">
+          <h3 class="section-title">能力矩阵（fail-closed）</h3>
+          <div class="grid-3">
+            <div class="card"><h3>Truecolor</h3><p>supports-color + 品牌补丁；TokyoNight 等无 truecolor 时从 picker 隐藏</p></div>
+            <div class="card"><h3>Kitty Keyboard</h3><p>黑名单 skip；无 KKP 时 UI 推 Alt+Enter</p></div>
+            <div class="card"><h3>OSC 8 / 图形</h3><p>超链接进 cell diff；Kitty/iTerm2 图协议；tmux 常禁用图形</p></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ════════ THEME ════════ -->
+      <section id="view-theme" class="view">
+        <div class="view-header">
+          <div class="eyebrow">Facet · Theme & Perf</div>
+          <h2>主题 · 布局 · 性能</h2>
+          <p class="lede">全 RGB 定义 + 启动量化；热路径目标亚毫秒级/帧。</p>
+        </div>
+        <nav class="facet-nav">
+          <a href="#theme-palette">主题</a>
+          <a href="#theme-layout">布局</a>
+          <a href="#theme-perf">性能</a>
+        </nav>
+
+        <div id="theme-palette" class="section">
+          <h3 class="section-title">内置主题</h3>
+          <table class="keymap">
+            <thead><tr><th>ThemeKind</th><th>Truecolor?</th><th>tmTheme</th></tr></thead>
+            <tbody>
+              <tr><td>GrokNight（默认）</td><td>否（可量化）</td><td>grok-night</td></tr>
+              <tr><td>GrokDay</td><td>否</td><td>grok-day</td></tr>
+              <tr><td>TokyoNight</td><td><strong>是</strong></td><td>tokyo-night</td></tr>
+              <tr><td>RosePineMoon / OscuraMidnight</td><td>是</td><td>共用 night</td></tr>
+              <tr><td>Auto</td><td>运行时</td><td>system_appearance / OSC 11</td></tr>
+            </tbody>
+          </table>
+          <p style="color:var(--text-muted);font-size:13px;margin-top:10px">无用户自定义主题文件；可配的是 <code>pager.toml</code> 布局/动画/块样式。</p>
+        </div>
+
+        <div id="theme-layout" class="section">
+          <h3 class="section-title">主会话垂直堆叠</h3>
+          <div class="mono-block">status_bar
+tasks | catalog | todo     ← 二级 pane，非固定左栏
+scrollback (Min 5)         ← 主 transcript
+btw | queue | turn_status
+prompt (动态高度, cap 半屏)
+shortcuts_bar</div>
+        </div>
+
+        <div id="theme-perf" class="section">
+          <h3 class="section-title">缓存边界（bench.md）</h3>
+          <table class="keymap">
+            <thead><tr><th>Stage</th><th>Cached?</th><th>Hot path?</th></tr></thead>
+            <tbody>
+              <tr><td>Markdown parse / syntect</td><td>Yes</td><td>No</td></tr>
+              <tr><td>Word wrap</td><td>Yes (width, gen)</td><td>No</td></tr>
+              <tr><td>EntryRenderer + scratch</td><td>No</td><td><strong>Yes ~80%</strong></td></tr>
+              <tr><td>Buffer diff + flush</td><td>N/A</td><td>Yes</td></tr>
+            </tbody>
+          </table>
+          <div class="quote teal" style="margin-top:14px">
+            预期 ~50–200 µs/frame（M2 Pro, 120×30, ~200 行 md）。PTY harness 有 p99 回归基线（&gt;15% 失败）。
+          </div>
+        </div>
+      </section>
+
+      <!-- ════════ NO FLUFF ════════ -->
+      <section id="view-nofull" class="view">
+        <div class="view-header">
+          <div class="eyebrow">Why No Fluff</div>
+          <h2>为什么没有一句废话</h2>
+          <p class="lede">
+            不是靠单一 “be concise”。是 <strong>教模型怎么写</strong> × <strong>给模型精简工具反馈</strong> ×
+            <strong>给用户默认折叠的 TUI</strong> × <strong>通道纪律</strong> 四层叠加。用户感知的安静，是过程信息从未以散文进入视野中心。
+          </p>
+        </div>
+        <nav class="facet-nav">
+          <a href="#nofull-layers">四层</a>
+          <a href="#nofull-prompt">Prompt</a>
+          <a href="#nofull-tools">工具通道</a>
+          <a href="#nofull-ui">UI</a>
+          <a href="#nofull-compare">对比</a>
+        </nav>
+
+        <div id="nofull-layers" class="section">
+          <h3 class="section-title">四层反 fluff 栈</h3>
+          <div class="arch">
+            <div class="arch-stack" style="min-width:0">
+              <div class="arch-layer">
+                <div class="arch-layer-label">L1 · 模型 prose 宪法</div>
+                <div class="arch-row">
+                  <div class="node host"><div class="name">output_efficiency</div><div class="meta">技术博文 · 比例 · 禁 filler</div></div>
+                  <div class="node host"><div class="name">Codex profile</div><div class="meta">≤10 行 · 8–12 词 preamble</div></div>
+                  <div class="node host"><div class="name">goal / btw / recap</div><div class="meta">硬字数合同</div></div>
+                </div>
+              </div>
+              <div class="flow-arrow">▼</div>
+              <div class="arch-layer">
+                <div class="arch-layer-label">L2 · 工具 I/O 压缩</div>
+                <div class="arch-row">
+                  <div class="node core"><div class="name">GrokBuildConcise</div><div class="meta">短结果 · 紧行号</div></div>
+                  <div class="node core"><div class="name">head_limit defaults</div><div class="meta">20k bash · 200 grep</div></div>
+                  <div class="node core"><div class="name">输出上限截断</div><div class="meta">普通 40k · MCP 20k→盘</div></div>
+                </div>
+              </div>
+              <div class="flow-arrow">▼</div>
+              <div class="arch-layer">
+                <div class="arch-layer-label">L3 · UI chrome（用户眼睛）</div>
+                <div class="arch-row">
+                  <div class="node svc"><div class="name">verb-group</div><div class="meta">Read 3 files</div></div>
+                  <div class="node svc"><div class="name">turn_status</div><div class="meta">1 行 activity</div></div>
+                  <div class="node svc"><div class="name">thinking fold</div><div class="meta">Thought for Xs</div></div>
+                </div>
+              </div>
+              <div class="flow-arrow">▼</div>
+              <div class="arch-layer">
+                <div class="arch-layer-label">L4 · 通道纪律</div>
+                <div class="arch-row">
+                  <div class="node ext"><div class="name">禁止 bash echo 聊天</div><div class="meta">prompt 硬规则</div></div>
+                  <div class="node ext"><div class="name">todo = progress 主通道</div><div class="meta">非聊天日记</div></div>
+                  <div class="node ext"><div class="name">Harness 已展示勿复述</div><div class="meta">plan / diff</div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="nofull-prompt" class="section">
+          <h3 class="section-title">Prompt 原文（默认路径）</h3>
+          <div class="quote">
+            Write like an excellent technical blog post — precise, well-structured, and clear, in complete sentences.
+            Most responses should be concise… Stay focused: <strong>avoid filler, repetition, over-the-top detail</strong>…
+            <strong>Keep final responses proportional to task complexity.</strong>
+          </div>
+          <p class="path">crates/codegen/xai-grok-agent/templates/prompt.md · &lt;output_efficiency&gt;</p>
+          <p style="font-size:12.5px;margin-top:6px"><a href="../harness/index.html#prompt" style="color:var(--accent-2);text-decoration:none">→ 系统提示词组装全景见 harness · 提示词</a></p>
+
+          <div class="quote gold" style="margin-top:16px">
+            Codex / apply_patch 变体更硬：preamble 1–2 句（8–12 词）；进度 ≤8–10 词；默认终答 ≤10 行；
+            “no filler or conversational commentary”；“Do not repeat the full plan — the harness already displays it.”
+          </div>
+          <p class="path">templates/apply_patch_prompt.md · TemplateOverride::Codex</p>
+
+          <div class="grid-2" style="margin-top:16px">
+            <div class="card">
+              <h3>通道隔离</h3>
+              <p>NEVER use bash echo 与用户沟通。Output all communication in response text。砍掉 <code>echo "I'm about to…"</code> 污染。</p>
+            </div>
+            <div class="card">
+              <h3>辅助模型也有字数合同</h3>
+              <p>Recap = 1 句 25–40 词；Goal summarizer ≤80 words / 4 bullets；Session title 5–10 词 no filler；/btw 禁止 “Let me try…”。</p>
+            </div>
+          </div>
+        </div>
+
+        <div id="nofull-tools" class="section">
+          <h3 class="section-title">模型侧 vs 用户侧：双通道</h3>
+          <div class="compare">
+            <div class="bad">
+              <h4>模型通道（可较长）</h4>
+              <p>tool stdout、content、system-reminder、compaction summary——推理需要足够细节。</p>
+            </div>
+            <div class="good">
+              <h4>用户眼睛（默认短）</h4>
+              <p>ToolCallBlock header · verb-group · turn_status · 折叠 thinking。不是把 output_for_prompt 贴进聊天。</p>
+            </div>
+          </div>
+          <div class="chips" style="margin-top:14px">
+            <span class="chip accent">content_concise</span>
+            <span class="chip teal">use_concise per-model</span>
+            <span class="chip pink">COMPACT_SYSTEM_PROMPT</span>
+            <span class="chip gold">DEFAULT 20k tool caps</span>
+            <span class="chip lime">grep head_limit=200</span>
+          </div>
+        </div>
+
+        <div id="nofull-ui" class="section">
+          <h3 class="section-title">UI 默认不展示过程细节</h3>
+          <table class="keymap">
+            <thead><tr><th>机制</th><th>默认</th><th>效果</th></tr></thead>
+            <tbody>
+              <tr><td><code>group_tool_verbs</code></td><td>true</td><td>连续 read/search → 一行聚合</td></tr>
+              <tr><td>Thinking display</td><td>Truncated → Collapsed</td><td>推理不占屏</td></tr>
+              <tr><td>Tool DisplayMode</td><td>Collapsed</td><td>成功路径默认 1 行</td></tr>
+              <tr><td>todo_write</td><td>3+ steps</td><td>进度走 pane 不是聊天日记</td></tr>
+              <tr><td>Tips</td><td>1 行 + seen cap</td><td>不堆 toast</td></tr>
+              <tr><td>Headless <code>-p</code></td><td>RUST_LOG off</td><td>只打印 answer</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div id="nofull-compare" class="section">
+          <h3 class="section-title">与典型 Agent UI 对比</h3>
+          <div class="compare">
+            <div class="bad">
+              <h4>典型 coding agent</h4>
+              <p>
+                每步 “I'll now open X…” 长叙事<br />
+                工具 args/result 大段贴 markdown<br />
+                CoT 默认展开<br />
+                成功后复述 diff/plan 全文<br />
+                用 shell echo 报告进度<br />
+                进度 = 聊天日记
+              </p>
+            </div>
+            <div class="good">
+              <h4>Grok Build</h4>
+              <p>
+                preamble 很短；trivial read 可无<br />
+                折叠 header + verb 聚合<br />
+                Thought for Xs 折叠<br />
+                plan/diff harness 展示；prompt 禁复述<br />
+                明确禁止 echo 聊天<br />
+                进度 = todo + turn_status + verb-group
+              </p>
+            </div>
+          </div>
+
+          <div class="callout" style="margin-top:20px">
+            <strong>一句话：</strong>「没有一句废话」在用户感知上 =
+            模型被教成短写（比例 + 禁 filler） +
+            工具反馈可 concise +
+            TUI 默认折叠/聚合过程信息。
+            单靠 prompt 做不到；单靠 UI 折叠而模型仍刷屏 preamble 也会脏——两边都做了。
+          </div>
+        </div>
+
+        <div class="section">
+          <h3 class="section-title">关键源码索引</h3>
+          <table class="keymap">
+            <thead><tr><th>层</th><th>路径</th></tr></thead>
+            <tbody>
+              <tr><td>默认 system</td><td class="path">xai-grok-agent/templates/prompt.md</td></tr>
+              <tr><td>Codex 文风</td><td class="path">xai-grok-agent/templates/apply_patch_prompt.md</td></tr>
+              <tr><td>Concise tools</td><td class="path">xai-grok-tools/.../grok_build_concise/</td></tr>
+              <tr><td>use_concise</td><td class="path">xai-grok-shell/src/agent/config.rs</td></tr>
+              <tr><td>verb-group</td><td class="path">xai-grok-pager/src/scrollback/state/verb_group.rs</td></tr>
+              <tr><td>turn_status</td><td class="path">xai-grok-pager/src/views/turn_status.rs</td></tr>
+              <tr><td>draw_frame</td><td class="path">xai-grok-pager-render/src/render/draw.rs</td></tr>
+              <tr><td>streaming MD</td><td class="path">xai-grok-markdown/src/streaming.rs</td></tr>
+              <tr><td>event loop</td><td class="path">xai-grok-pager/src/app/event_loop.rs</td></tr>
+              <tr><td>perf 架构文</td><td class="path">xai-grok-pager/benches/bench.md</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <footer style="margin-top:44px;padding-top:18px;border-top:1px solid var(--border);color:var(--text-muted);font-size:12px;line-height:1.7">
+        核对基线：verified against commit <code>b189869</code> · 2026-07-16 — 页内数值/路径会随上游漂移，失效时以此基线为准。
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      const views = document.querySelectorAll(".view");
+      const known = [
+        "overview", "principles", "crates",
+        "frame", "scrollback", "markdown", "tools",
+        "composer", "pipeline", "theme", "nofull"
+      ];
+
+      function resolveView(hash) {
+        const h = (hash || "overview").replace(/^#/, "") || "overview";
+        if (known.includes(h)) return { view: h, anchor: null };
+
+        const el = document.getElementById(h);
+        if (el) {
+          const viewEl = el.closest(".view");
+          if (viewEl && viewEl.id.startsWith("view-")) {
+            return { view: viewEl.id.slice(5), anchor: h };
+          }
+        }
+
+        const prefix = known.find((k) => h.startsWith(k + "-"));
+        if (prefix) return { view: prefix, anchor: h };
+
+        return { view: "overview", anchor: null };
+      }
+
+      function setActiveNav(view) {
+        document.querySelectorAll(".nav a[data-view]").forEach((a) => {
+          a.classList.toggle("active", a.getAttribute("data-view") === view);
+        });
+      }
+
+      function show(view, anchor) {
+        views.forEach((v) => {
+          v.classList.toggle("active", v.id === "view-" + view);
+        });
+        setActiveNav(view);
+
+        if (anchor) {
+          const scrollToAnchor = () => {
+            const el = document.getElementById(anchor);
+            if (!el) return false;
+            el.scrollIntoView({ behavior: "smooth", block: "start" });
+            return true;
+          };
+          requestAnimationFrame(() => {
+            if (!scrollToAnchor()) setTimeout(scrollToAnchor, 50);
+          });
+        } else {
+          window.scrollTo({ top: 0, behavior: "instant" in window ? "instant" : "auto" });
+        }
+      }
+
+      document.querySelectorAll("[data-view]").forEach((a) => {
+        a.addEventListener("click", (e) => {
+          const view = a.getAttribute("data-view");
+          if (!view) return;
+          e.preventDefault();
+          if (location.hash !== "#" + view) history.pushState(null, "", "#" + view);
+          show(view, null);
+        });
+      });
+
+      document.querySelectorAll(".facet-nav a").forEach((a) => {
+        a.addEventListener("click", (e) => {
+          const href = a.getAttribute("href") || "";
+          if (!href.startsWith("#")) return;
+          e.preventDefault();
+          const { view, anchor } = resolveView(href);
+          if (location.hash !== href) history.pushState(null, "", href);
+          show(view, anchor);
+        });
+      });
+
+      function fromHash() {
+        const { view, anchor } = resolveView(location.hash);
+        show(view, anchor);
+      }
+
+      window.addEventListener("hashchange", fromHash);
+      fromHash();
+
+      // ---- 全文搜索：跨隐藏 view 检索，补回 Ctrl+F ----
+      const searchInput = document.getElementById("docSearch");
+      const searchResults = document.getElementById("docSearchResults");
+      if (searchInput && searchResults) {
+        const units = [];
+        views.forEach((v) => {
+          const viewId = v.id.replace(/^view-/, "");
+          const navA = document.querySelector('.nav a[data-view="' + viewId + '"]');
+          const vLabel = (navA ? navA.textContent : viewId).trim();
+          v.querySelectorAll(".section").forEach((sec) => {
+            const titleEl = sec.querySelector(".section-title, h3");
+            const title = titleEl ? titleEl.textContent.trim() : "";
+            const text = sec.textContent.replace(/\s+/g, " ").trim();
+            units.push({ viewId, vLabel, title, text, anchor: sec.id || viewId });
+          });
+        });
+        const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const escHtml = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+        let sel = -1, current = [];
+        function render(q) {
+          if (!q) { searchResults.hidden = true; searchResults.innerHTML = ""; return; }
+          const ql = q.toLowerCase();
+          current = units.filter((u) => u.text.toLowerCase().includes(ql) || u.title.toLowerCase().includes(ql)).slice(0, 14);
+          sel = -1;
+          if (!current.length) { searchResults.hidden = false; searchResults.innerHTML = '<div class="doc-search-empty">无匹配</div>'; return; }
+          const re = new RegExp(escRe(q), "ig");
+          searchResults.innerHTML = current.map((u, i) => {
+            const idx = u.text.toLowerCase().indexOf(ql);
+            let snip = idx >= 0 ? u.text.slice(Math.max(0, idx - 28), idx + 52) : u.text.slice(0, 80);
+            snip = escHtml(snip).replace(re, (m) => "<mark>" + m + "</mark>");
+            const title = escHtml(u.title).replace(re, (m) => "<mark>" + m + "</mark>");
+            return '<a href="#' + u.anchor + '" data-i="' + i + '"><span class="r-view">' + escHtml(u.vLabel) + '</span><br><span class="r-title">' + title + '</span><br><span class="r-snip">…' + snip + '…</span></a>';
+          }).join("");
+          searchResults.hidden = false;
+        }
+        function go(u) {
+          if (!u) return;
+          searchResults.hidden = true;
+          const r = resolveView("#" + u.anchor);
+          if (location.hash !== "#" + u.anchor) history.pushState(null, "", "#" + u.anchor);
+          show(r.view, r.anchor);
+          setTimeout(() => {
+            const el = document.getElementById(u.anchor);
+            if (el && el.classList) { el.classList.remove("search-flash"); void el.offsetWidth; el.classList.add("search-flash"); }
+          }, 140);
+        }
+        function paintSel() {
+          [...searchResults.querySelectorAll("a")].forEach((a, i) => a.classList.toggle("sel", i === sel));
+          const s = searchResults.querySelector("a.sel"); if (s) s.scrollIntoView({ block: "nearest" });
+        }
+        let deb;
+        searchInput.addEventListener("input", () => { clearTimeout(deb); deb = setTimeout(() => render(searchInput.value.trim()), 80); });
+        searchInput.addEventListener("keydown", (e) => {
+          if (e.key === "ArrowDown") { e.preventDefault(); sel = Math.min(sel + 1, current.length - 1); paintSel(); }
+          else if (e.key === "ArrowUp") { e.preventDefault(); sel = Math.max(sel - 1, 0); paintSel(); }
+          else if (e.key === "Enter") { e.preventDefault(); go(current[sel] || current[0]); }
+          else if (e.key === "Escape") { searchResults.hidden = true; searchInput.blur(); }
+        });
+        searchResults.addEventListener("click", (e) => {
+          const a = e.target.closest("a[data-i]"); if (!a) return; e.preventDefault();
+          go(current[+a.getAttribute("data-i")]);
+        });
+        document.addEventListener("keydown", (e) => {
+          if ((e.metaKey || e.ctrlKey) && (e.key === "f" || e.key === "k")) { e.preventDefault(); searchInput.focus(); searchInput.select(); if (searchInput.value.trim()) render(searchInput.value.trim()); }
+        });
+        document.addEventListener("click", (e) => { if (!e.target.closest(".doc-search")) searchResults.hidden = true; });
+      }
+
+      // ---- 明暗主题切换 ----
+      const themeBtn = document.getElementById("themeToggle");
+      if (themeBtn) {
+        const tl = themeBtn.querySelector(".tt-label"), ti = themeBtn.querySelector(".tt-icon");
+        const syncTheme = () => {
+          const t = document.documentElement.getAttribute("data-theme") || "dark";
+          if (tl) tl.textContent = t === "light" ? "亮色" : "暗色";
+          if (ti) ti.textContent = t === "light" ? "☀️" : "🌙";
+        };
+        syncTheme();
+        themeBtn.addEventListener("click", () => {
+          const next = (document.documentElement.getAttribute("data-theme") || "dark") === "light" ? "dark" : "light";
+          document.documentElement.setAttribute("data-theme", next);
+          try { localStorage.setItem("grok-docs-theme", next); } catch (e) {}
+          syncTheme();
+        });
+      }
+    })();
+  </script>
+</body>
+</html>
